@@ -14,8 +14,8 @@ one call, one result. Cite the source URL for every claim; never invent one.
 |---|---|---|
 | Web search, opinions, current info | `search` | `scrape:true` → full content per result (costs like a scrape — drop `limit` to 2-3); `multi:true` → federate all backends, rank-fused; `backend` to pin one |
 | Real-world OSS usage of an API | `code` | `lang`; `regex:true` (grepapp/sourcegraph only — github rejects it); `backend: github` for GitHub Code Search |
-| A library's own docs, version-aware | `docs` | Without `library`, ketch resolves the name for you — sanity-check the result actually matches (a typo can still get a confident wrong match). Set `library: /org/repo` to skip resolution when you know the ID |
-| Content of a known URL / PDF | `scrape` | Never re-search a URL you already have. Bare domains auto-probe `/llms.txt` and may return that instead of the page — if the result looks like a site manifest, that's why |
+| A library's own docs, version-aware | `docs` | see docs section below — two-step workflow |
+| Content of a known URL / PDF | `scrape` | Never re-search a URL you already have. Bare domains auto-probe `/llms.txt` and may return that instead of the page |
 | Many pages under one site | `crawl` | `depth` (default 3), `allow`/`deny` filters, `concurrency`. Use sparingly — many requests |
 
 ## Token budget
@@ -23,21 +23,62 @@ one call, one result. Cite the source URL for every claim; never invent one.
 `limit` (default 5), `maxChars` (default 4000, truncates the whole rendered
 summary) — lower both when context is tight, raise for broader coverage.
 
+## `docs` mode — the two-step workflow
+
+`docs` is a two-step process: **resolve → vet → fetch**. Don't skip the vet.
+
+1. **Resolve** (optional but recommended): find the right library ID.
+   - `--resolve` with a library name returns matches with IDs, snippet counts, trust scores.
+   - Bare query strings like "react hooks" fail — resolve needs a library name, not a question.
+
+2. **Fetch** by library ID for actual docs.
+   - `--library /org/repo` skips resolution, goes straight to docs.
+   - `--minimal` for one result per line (URL, library, snippet).
+   - `tokens` (default 4000) controls the Context7 token budget.
+
+**Gotcha:** resolve never returns empty — garbage in gets confident fuzzy matches out. Always check the returned name matches what you intended.
+
+**Examples:**
+```
+web mode=docs query="useState" library="/vercel/next.js"     # skip resolve, go straight
+web mode=docs query="react" resolve=true                      # find library IDs first
+web mode=docs query="useState" library="/facebook/react"      # explicit library
+```
+
+## `search` mode — federation
+
+`multi: true` federates across all configured backends with Reciprocal Rank Fusion.
+Use for research where breadth matters — each backend has different coverage.
+
+## `code` mode — regex limitation
+
+`regex: true` works on grepapp and sourcegraph only. GitHub code search rejects regex
+with a `[validation]` error. Use `lang` to filter by language.
+
+## `scrape` mode — bounds matter
+
+- `maxChars` + `trim` on any page you haven't seen — unguarded pages cost ~25k tokens.
+- `noLlmstxt: true` when you want the page itself, not the site's `/llms.txt`.
+- `forceBrowser: true` for JS-heavy pages that need rendering.
+- **Batch scrape partial failure.** A scrape of multiple URLs can return `isError=false` with individual `results[].error` set on some entries. Check each result — a success summary doesn't mean every URL succeeded.
+
+**Gotcha:** scraping a bare domain (e.g. `https://example.com`) auto-probes `/llms.txt`
+and may silently return that instead of the homepage. The `title` field reveals the swap.
+
 ## Errors
 
 Failures name their class in the returned text: bad input, not found,
 upstream/network failure, missing precondition, cancelled.
 
-- Bad input / not found → fix the call; retrying unchanged can't succeed.
-- Upstream/network → retry once, optionally with a different `backend`.
-- Missing precondition (no API key) → tell the user; don't run `ketch config` yourself.
-- Cancelled → rerun with a smaller scope.
+| Exit | Meaning | Do |
+|------|---------|-----|
+| 2 | Bad input | Fix the call; retrying unchanged can't succeed |
+| 3 | Nothing matched | Change the query or selector |
+| 4 | Backend/network failure | `multi: true` or try a different backend |
+| 5 | Missing config (API key) | Tell the user to run `ketch config set <key> <value>` |
+| 6 | Cancelled | Rerun with smaller scope |
 
-## Gotchas
-
-- **Batch scrape partial failure.** A scrape of multiple URLs can return `isError=false` with individual `results[].error` set on some entries. Check each result — a success summary doesn't mean every URL succeeded.
-- **`regexp` backend restriction.** `regex:true` works on grepapp and sourcegraph only; github rejects it.
-- **Docs resolve needs vetting.** `docs` never returns empty — a typo gets confident fuzzy matches. Check the name, not just the trust score.
+`ketch doctor` reports backend health. `ketch config` shows active backends.
 
 ## Synthesis
 
@@ -54,10 +95,12 @@ upstream/network failure, missing precondition, cancelled.
 
 ## Edge cases: use pi-web-access instead
 
-`web` can't download a GitHub repo to `/tmp` for local code access, or fetch
-YouTube transcripts — use `fetch_content` (pi-web-access) for both. For OSS
-*discovery* ("where is X used?"), prefer `web` mode `code` over a full download.
+`ketch` cannot:
+- **Clone a repository** for deep local exploration (`crawl` only walks rendered HTML).
+- **Fetch YouTube video transcripts** (no video support).
 
+For public OSS *discovery* ("where is X used?"), `web` mode `code` is usually sufficient.
+For private repos or deep single-repo exploration, use pi-web-access.
 If `web`/ketch isn't installed at all, fall back to `web_search` (pi-web-access).
 
 ## Diagnostics
