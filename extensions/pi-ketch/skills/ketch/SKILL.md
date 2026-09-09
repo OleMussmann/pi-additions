@@ -78,8 +78,6 @@ upstream/network failure, missing precondition, cancelled.
 | 5 | Missing config (API key) | Tell the user to run `ketch config set <key> <value>` |
 | 6 | Cancelled | Rerun with smaller scope |
 
-`ketch doctor` reports backend health. `ketch config` shows active backends.
-
 ## Gotchas
 
 - **Batch scrape partial failure.** A scrape of multiple URLs can return `isError=false` with individual `results[].error` set on some entries. Check each result — a success summary doesn't mean every URL succeeded.
@@ -98,16 +96,6 @@ upstream/network failure, missing precondition, cancelled.
 | Known URL | `web` mode scrape directly | No exploration needed; subagent adds latency + paraphrase |
 | Unknown URL, known problem | `web` search in main loop | SERP is ~1-3k tokens; main agent knows repo constraints |
 | Unknown landscape / N libraries / whole-docs crawl | `subagent-web-search` as **librarian** | Subagent scrapes to disk, returns manifest (paths, URLs, excerpts) — not a summary |
-
-## Edge cases: use `fetch_content` instead
-
-`ketch` cannot:
-- **Clone a repository** for deep local exploration (`crawl` only walks rendered HTML).
-- **Fetch YouTube video transcripts** (no video support).
-
-For public OSS *discovery* ("where is X used?"), `web` mode `code` is usually sufficient.
-For private repos or deep single-repo exploration, use `fetch_content`.
-If `web`/ketch isn't installed at all, fall back to `web_search` (pi-web-access).
 
 ## Diagnostics
 
