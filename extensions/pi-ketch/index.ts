@@ -7,8 +7,9 @@
  * markdown summary to the LLM.
  *
  * Synthesis (summarized answers) is intentionally OUT of scope here: delegate to
- * the `subagent-web-search` subagent (pi-subagents) for that. pi-ketch is raw-only
- * and has no hard dependency on pi-subagents — it detects the subagent at runtime
+ * the `web_search` subagent (an agent with the `web` tool, e.g. one defined for
+ * @tintinweb/pi-subagents) for that. pi-ketch is raw-only and has no hard dependency on any
+ * subagent extension — it detects the subagent at runtime
  * and only then mentions the synthesis path.
  *
  * Load: pi -e ./extensions/pi-ketch/index.ts

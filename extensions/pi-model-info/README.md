@@ -132,10 +132,6 @@ Providers with these characteristics are skipped:
 - [BenchLM.ai](https://benchlm.ai) — free API for benchmark scores (no API key required, MIT license)
 - pi's `modelRegistry` — for discovering configured providers and models
 
-## Optional: pi-subagents integration
-
-The `pi-subagents` extension can optionally consume this catalog to prefer green > yellow > red models within each tier. If the catalog file exists and is fresh, it uses availability data; otherwise it falls back to metadata-only scoring. This is a soft dependency — `pi-model-info` is never required.
-
 ## License
 
 MIT

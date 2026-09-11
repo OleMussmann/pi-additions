@@ -1,13 +1,12 @@
 # pi-additions
 
-A single installable [Pi](https://github.com/earendil-works/pi) package that bundles five
+A single installable [Pi](https://github.com/earendil-works/pi) package that bundles four
 coding-agent extensions:
 
 | Extension | What it does |
 |-----------|--------------|
 | [`pi-frame`](./extensions/pi-frame) | Decorates the editor input area with a styled box/bar + live stats (model, mode, context, cost, git, …) |
 | [`pi-ketch`](./extensions/pi-ketch) | Native `web` tool wrapping the `ketch` CLI for external research — web search, OSS code search, library docs, scrape, crawl (with a bundled `ketch` skill) |
-| [`pi-subagents`](./extensions/pi-subagents) | Read-only, model-aware subagent delegation (`/delegate`, `subagent` tool) with automatic free-model tier selection, availability-aware picking (optional pi-model-info integration), and guardrails |
 | [`pi-plan-mode-default`](./extensions/pi-plan-mode-default) | Plan mode by default for interactive sessions; structured plan management via the `plan_item` tool (`/plan`, `/exec`, `Ctrl+Alt+P`) |
 | [`pi-notify`](./extensions/pi-notify) | Native terminal notification when Pi is idle and waiting for input (OSC 777, OSC 99/Kitty, Windows toast) |
 
@@ -39,13 +38,11 @@ with a `pi.extensions` manifest). From the repo root:
 # Install just one extension as a standalone package
 pi install ./extensions/pi-frame
 pi install ./extensions/pi-ketch
-pi install ./extensions/pi-subagents
 pi install ./extensions/pi-plan-mode-default
 pi install ./extensions/pi-notify
 pi install ./extensions/pi-model-info
 
 # Or load a single extension for one run (temp dir)
-pi -e ./extensions/pi-subagents/index.ts
 pi -e ./extensions/pi-ketch/index.ts
 pi -e ./extensions/pi-frame/index.ts
 pi -e ./extensions/pi-plan-mode-default/index.ts
@@ -54,7 +51,7 @@ pi -e ./extensions/pi-model-info/index.ts
 ```
 
 After install, start Pi (`pi`) and press `Ctrl+O` to expand startup resources —
-the `[Extensions]` section should list all six `pi-additions:*` entries.
+the `[Extensions]` section should list all five `pi-additions:*` entries.
 
 ## Activate / deactivate extensions
 
@@ -76,7 +73,7 @@ Edit the package entry in `~/.pi/agent/settings.json` (global) or `.pi/settings.
 (project-local). Add an `extensions` filter array that **excludes** the entry you want off.
 Filter paths are relative to the package root.
 
-Disable `pi-subagents` only:
+Disable `pi-model-info` only:
 
 ```json
 {
@@ -85,7 +82,7 @@ Disable `pi-subagents` only:
       "source": "git:github.com/OleMussmann/pi-additions",
       "extensions": [
         "./extensions/pi-frame/index.ts",
-        "!./extensions/pi-subagents/index.ts",
+        "!./extensions/pi-model-info/index.ts",
         "./extensions/pi-plan-mode-default/index.ts",
         "./extensions/pi-notify/index.ts"
       ]
@@ -97,7 +94,7 @@ Disable `pi-subagents` only:
 Filter rules:
 - Omit `extensions` → load all four.
 - `"extensions": []` → load none from this package.
-- `"!./extensions/pi-subagents/index.ts"` → exclude just that one.
+- `"!./extensions/pi-model-info/index.ts"` → exclude just that one.
 - `"!./extensions/*/index.ts"` glob exclusions also work.
 
 ## Extension details
@@ -115,29 +112,13 @@ toggle stats with `/frame show <stat>` / `/frame hide <stat>`.
 Native Pi tool (`web`) wrapping the [`ketch`](https://github.com/1broseidon/ketch) CLI for
 external research: web search, OSS code search, library docs, scrape, and crawl. One tool with
 a `mode` enum; `ketch`'s exit codes drive error handling, and a bundled `ketch` skill documents
-when to use each mode, token-control flags, and how to combine it with the `subagent-web-search`
+when to use each mode, token-control flags, and how to combine it with a `web_search`-style
 subagent for synthesized answers. Read-only — safe in plan mode. Requires `ketch` on PATH
 (`brew install 1broseidon/tap/ketch`).
 
-> **Note:** `pi-ketch` is raw-only. For summarized research, delegate to `subagent-web-search`
-> (from `pi-subagents`). For full repo clones or YouTube transcripts, use `pi-web-access`.
-
-### pi-subagents
-Spawns read-only research subagents that auto-discover zero-cost models and pick one by
-capability tier (`fast` / `balanced` / `powerful`). Tier boundaries are computed from the
-**free-only** model pool. Local inference backends (Ollama, llama.cpp, LM Studio, vLLM,
-llama-swap) are automatically excluded — they compete with the main model for VRAM. When
-[`pi-model-info`](#pi-model-info) is installed, model selection becomes availability-aware:
-green > unverified > yellow across tiers. Bash is allow/block-listed; sensitive paths and
-env vars are stripped. Use via the `subagent` tool or `/delegate`.
-
-> **No setup needed for the bundled agents.** The extension auto-discovers its own agents
-> (`subagent-scout`, `subagent-researcher`, `subagent-web-search`, `subagent-critic`) from its bundled `agents/`
-folder — no symlinks required. To add your *own* agents, drop `.md` files in
-> `~/.pi/agent/agents/` (see `extensions/pi-subagents/README.md`).
-
-- Optional config at `~/.pi/agent/subagent-config.json` (see
-  `extensions/pi-subagents/README.md`).
+> **Note:** `pi-ketch` is raw-only. For summarized research, delegate to a subagent that has
+> the `web` tool (e.g. an agent defined for `@tintinweb/pi-subagents`). For full repo clones or
+> YouTube transcripts, use `pi-web-access`.
 
 ### pi-plan-mode-default
 Interactive sessions start in **plan mode** (read-only; `edit`/`write` blocked, bash limited
@@ -154,8 +135,7 @@ Windows toast (Windows Terminal / WSL). See `extensions/pi-notify/README.md`.
 Enriched model roster — discovers all models from configured providers, fetches pricing and
 benchmark scores from [BenchLM.ai](https://benchlm.ai) (free API, no key required), tracks
 free-model availability with background liveness probing, and annotates `/model` with pricing,
-context window, and scores. Free models get glyph prefixes (✓/~/✗/!/?). Feeds availability
-data to pi-subagents for green > yellow > red model selection. Use `/refresh-models`
+context window, and scores. Free models get glyph prefixes (✓/~/✗/!/?). Use `/refresh-models`
 to force a refresh. See `extensions/pi-model-info/README.md`.
 
 ## Layout
@@ -167,7 +147,6 @@ pi-additions/
 └── extensions/
     ├── pi-frame/           # index.ts + helpers, render, git, types
     ├── pi-ketch/            # index.ts + skills/ketch (bundled skill), PLAN.md, IMPL.md
-    ├── pi-subagents/       # index.ts + agents/, models, config, guardrail
     ├── pi-plan-mode-default/  # index.ts + utils
     ├── pi-notify/          # index.ts
     └── pi-model-info/      # index.ts + catalog, discovery, benchmarks, prober, annotate
@@ -175,8 +154,8 @@ pi-additions/
 
 ## License
 
-MIT. This bundle is copyrighted by Ole Mussmann, and three of its extensions
-(`pi-subagents`, `pi-notify`, `pi-plan-mode-default`) are derived from MIT-licensed
+MIT. This bundle is copyrighted by Ole Mussmann, and two of its extensions
+(`pi-notify`, `pi-plan-mode-default`) are derived from MIT-licensed
 pi example extensions originally authored by Mario Zechner (earendil-works/pi). See
 [`LICENSE`](./LICENSE) for the full dual copyright attribution, and each extension's
 own `LICENSE` / `package.json` for per-extension details.
