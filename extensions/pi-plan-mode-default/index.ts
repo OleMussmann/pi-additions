@@ -223,7 +223,12 @@ export default function planModeDefaultExtension(pi: ExtensionAPI): void {
 			ctx.ui.notify("Already in exec mode", "info");
 			return;
 		}
-		pi.setActiveTools(savedTools ?? pi.getAllTools().map((t) => t.name));
+		// savedTools can be stale after /reload: the host preserves the current
+		// (plan-restricted) tool set across the rebuild, and session_start then
+		// captures it. Only trust savedTools if it actually grants edit rights.
+		pi.setActiveTools(
+			savedTools?.includes("edit") ? savedTools : pi.getAllTools().map((t) => t.name),
+		);
 		planModeEnabled = false;
 		execModeEnabled = true;
 		ctx.ui.notify("Exec mode enabled. Full tool access.", "info");
@@ -554,7 +559,11 @@ Execute each step in order. Use the plan_item tool to mark steps complete.`
 			savedTools = pi.getActiveTools();
 			pi.setActiveTools(getPlanModeTools());
 		} else if (execModeEnabled) {
-			pi.setActiveTools(savedTools ?? pi.getAllTools().map((t) => t.name));
+			// Same staleness guard as enterExecMode: a reused instance can carry a
+			// savedTools captured while the restricted plan set was active.
+			pi.setActiveTools(
+				savedTools?.includes("edit") ? savedTools : pi.getAllTools().map((t) => t.name),
+			);
 		}
 
 		updateStatus(ctx);

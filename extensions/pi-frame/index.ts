@@ -125,8 +125,8 @@ function stopTpsTracking(): void {
 // ─── Extension Entry Point ───────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
-	// Mode detection — at factory scope so it always uses the current pi
-	// reference, even if the render closure persists across /reload.
+	// Mode detection — reads live agent state on every render (the extension
+	// API has no mode-change event, so the frame re-reads instead of caching).
 	function getMode(): { label: string; color: string } {
 		let plan = false;
 		try {
@@ -202,6 +202,112 @@ export default function (pi: ExtensionAPI) {
 		const info = await fetchGit(pi, currentCwd);
 		gitInfo = info;
 		activeTui?.requestRender();
+	}
+
+	// ── Per-session state refresh (session_start + session_tree) ──────
+
+	// Rebinds module-level session state to the given ctx, so tree navigation
+	// updates model/cwd/cost/git just like a fresh session start does.
+	function refreshSessionState(ctx: any): void {
+		currentThinking = pi.getThinkingLevel();
+		currentModelLabel = ctx.model ? `${ctx.model.id} (${ctx.model.provider})` : "no model";
+		currentCwd = ctx.cwd;
+
+		// Session cost = sum of assistant message costs (restored on resume).
+		let cost = 0;
+		for (const entry of ctx.sessionManager.getBranch()) {
+			if (entry.type === "message" && (entry as any).message?.role === "assistant") {
+				cost += (entry as any).message.usage?.cost?.total || 0;
+			}
+		}
+		sessionCost = cost;
+
+		void doRefreshGit();
+		ctx.ui.setWorkingVisible(false);
+	}
+
+	// ── Stat groups (bound to the ctx passed at install time) ─────────
+	// All closures take ctx explicitly so every re-install renders against
+	// the live session instead of the one that happened to run session_start.
+
+	function getCtxInfo(ctx: any): { pct: number; used: number; cw: number } | null {
+		const usage = ctx.getContextUsage();
+		const cw = usage?.contextWindow ?? ctx.model?.contextWindow ?? null;
+		if (!cw || !usage || usage.percent === null || usage.percent === undefined) return null;
+		return { pct: Math.round(usage.percent), used: (usage as any).tokens ?? 0, cw };
+	}
+
+	// "{pct}% ━━━──────── {used}/{total}" coloured by fill level.
+	function ctxString(ctx: any, info: { pct: number; used: number; cw: number }): string {
+		const thm = ctx.ui.theme;
+		const barW = 10;
+		const filled = Math.max(0, Math.min(barW, Math.round((info.pct / 100) * barW)));
+		const col = info.pct < 50 ? "success" : info.pct < 80 ? "warning" : "error";
+		const bar = thm.fg(col, "━".repeat(filled)) + thm.fg("dim", "─".repeat(barW - filled));
+		return `${thm.fg(col, `${info.pct}%`)} ${bar} ${thm.fg("dim", `${formatTokens(info.used)}/${formatTokens(info.cw)}`)}`;
+	}
+
+	function shorten(s: string, max = 32): string {
+		return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+	}
+
+	function topLeft(ctx: any): string {
+		const thm = ctx.ui.theme;
+		return config.visible.has("model") ? thm.fg("text", currentModelLabel) : "";
+	}
+
+	function topRight(ctx: any): string {
+		const thm = ctx.ui.theme;
+		const summary = pi.getSessionName?.();
+		return config.visible.has("session") && summary ? thm.fg("dim", shorten(summary)) : "";
+	}
+
+	function bottomLeft(ctx: any, sep: string): string {
+		const thm = ctx.ui.theme;
+		const mode = getMode();
+		const items: string[] = [];
+		if (config.visible.has("mode")) items.push(thm.fg(mode.color, mode.label));
+		if (config.visible.has("thinking")) items.push(thm.fg("dim", formatThinking(currentThinking)));
+		return items.join(sep);
+	}
+
+	function bottomRight(ctx: any, sep: string): string {
+		const thm = ctx.ui.theme;
+		const items: string[] = [];
+		if (config.visible.has("tps") && lastTps > 0) items.push(thm.fg("dim", `${lastTps} t/s`));
+		if (config.visible.has("cost") && sessionCost > 0) items.push(thm.fg("dim", `${sessionCost.toFixed(3)}$`));
+		if (config.visible.has("context")) {
+			const info = getCtxInfo(ctx);
+			if (info) items.push(ctxString(ctx, info));
+		}
+		return items.join(sep);
+	}
+
+	function makeFooter(ctx: any, footerData: any) {
+		const unsub = footerData?.onBranchChange?.(() => {
+			void doRefreshGit();
+		});
+		return {
+			dispose: unsub,
+			invalidate() {},
+			render(width: number): string[] {
+				const thm = ctx.ui.theme;
+				const left: string[] = [];
+				if (config.visible.has("cwd")) left.push(formatCwd(ctx.cwd));
+				if (config.visible.has("git")) left.push(gitSegment(gitInfo));
+				let leftStr = thm.fg("dim", ` ${left.join("  ")}`);
+				let rightStr = config.visible.has("version") ? thm.fg("dim", `${VERSION_LABEL} `) : "";
+				const leftW = visibleWidth(leftStr);
+				const rightW = visibleWidth(rightStr);
+				const gapW = Math.max(0, width - leftW - rightW);
+				if (gapW < 1) {
+					// Not enough room — shrink left content to fit.
+					const maxLeftW = rightStr ? Math.max(0, width - rightW - 1) : width;
+					leftStr = truncateToWidth(leftStr, maxLeftW);
+				}
+				return ["", `${leftStr}${" ".repeat(Math.max(0, width - visibleWidth(leftStr) - visibleWidth(rightStr)))}${rightStr}`];
+			},
+		};
 	}
 
 	// ── Command ───────────────────────────────────────────────────────
@@ -311,122 +417,22 @@ export default function (pi: ExtensionAPI) {
 		activeTui?.requestRender();
 	});
 
-	pi.on("session_tree", (_event, ctx) => {
-		reconstructState(ctx);
-		currentCtx = ctx;
-		sessionValid = true;
-		// Reload/switch paths fire session_tree without session_start, so the
-		// built-in working loader reverts to default-visible. Re-hide it here.
-		ctx.ui.setWorkingVisible(false);
-		activeTui?.requestRender();
-	});
+	// ── UI install (compose, don't clobber) ───────────────────────────
+	// Other extensions (e.g. raw-paste) also call setEditorComponent/setFooter
+	// in their session_start. Rather than fight over who runs last, we WRAP
+	// whatever editor is currently installed and decorate its rendered lines.
+	// Deferred to a timer so this runs after every other extension's
+	// session_start has installed its own editor. Shared with session_tree so
+	// a tree navigation rebinds the render closures to the live ctx too.
+	function scheduleInstall(ctx: any): void {
+		if (installTimer !== null) clearTimeout(installTimer);
+		installTimer = setTimeout(() => {
+			installTimer = null;
+			installUI(ctx);
+		}, 0);
+	}
 
-	pi.on("session_start", (_event, ctx) => {
-		reconstructState(ctx);
-		currentCtx = ctx;
-		sessionValid = true;
-		currentThinking = pi.getThinkingLevel();
-		currentModelLabel = ctx.model ? `${ctx.model.id} (${ctx.model.provider})` : "no model";
-		currentCwd = ctx.cwd;
-
-		// Session cost = sum of assistant message costs (restored on resume).
-		let cost = 0;
-		for (const entry of ctx.sessionManager.getBranch()) {
-			if (entry.type === "message" && (entry as any).message?.role === "assistant") {
-				cost += (entry as any).message.usage?.cost?.total || 0;
-			}
-		}
-		sessionCost = cost;
-
-		void doRefreshGit();
-		ctx.ui.setWorkingVisible(false);
-
-
-		// ── Stat groups (capture ctx via closure) ──────────────────────
-
-		const getCtxInfo = (): { pct: number; used: number; cw: number } | null => {
-			const usage = ctx.getContextUsage();
-			const cw = usage?.contextWindow ?? ctx.model?.contextWindow ?? null;
-			if (!cw || !usage || usage.percent === null || usage.percent === undefined) return null;
-			return { pct: Math.round(usage.percent), used: (usage as any).tokens ?? 0, cw };
-		};
-
-		// "{pct}% ━━━──────── {used}/{total}" coloured by fill level.
-		const ctxString = (info: { pct: number; used: number; cw: number }): string => {
-			const thm = ctx.ui.theme;
-			const barW = 10;
-			const filled = Math.max(0, Math.min(barW, Math.round((info.pct / 100) * barW)));
-			const col = info.pct < 50 ? "success" : info.pct < 80 ? "warning" : "error";
-			const bar = thm.fg(col, "━".repeat(filled)) + thm.fg("dim", "─".repeat(barW - filled));
-			return `${thm.fg(col, `${info.pct}%`)} ${bar} ${thm.fg("dim", `${formatTokens(info.used)}/${formatTokens(info.cw)}`)}`;
-		};
-
-		const topLeft = (): string => {
-			const thm = ctx.ui.theme;
-			return config.visible.has("model") ? thm.fg("text", currentModelLabel) : "";
-		};
-		const shorten = (s: string, max = 32): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
-		const topRight = (): string => {
-			const thm = ctx.ui.theme;
-			const summary = pi.getSessionName?.();
-			return config.visible.has("session") && summary ? thm.fg("dim", shorten(summary)) : "";
-		};
-		const bottomLeft = (sep: string): string => {
-			const thm = ctx.ui.theme;
-			const mode = getMode();
-			const items: string[] = [];
-			if (config.visible.has("mode")) items.push(thm.fg(mode.color, mode.label));
-			if (config.visible.has("thinking")) items.push(thm.fg("dim", formatThinking(currentThinking)));
-			return items.join(sep);
-		};
-		const bottomRight = (sep: string): string => {
-			const thm = ctx.ui.theme;
-			const items: string[] = [];
-			if (config.visible.has("tps") && lastTps > 0) items.push(thm.fg("dim", `${lastTps} t/s`));
-			if (config.visible.has("cost") && sessionCost > 0) items.push(thm.fg("dim", `${sessionCost.toFixed(3)}$`));
-			if (config.visible.has("context")) {
-				const info = getCtxInfo();
-				if (info) items.push(ctxString(info));
-			}
-			return items.join(sep);
-		};
-
-		// ── Footer (below the box): cwd · git [left] ... version [right] ──
-
-		const makeFooter = (footerData: any) => {
-			const unsub = footerData?.onBranchChange?.(() => {
-				void doRefreshGit();
-			});
-			return {
-				dispose: unsub,
-				invalidate() {},
-				render(width: number): string[] {
-					const thm = ctx.ui.theme;
-					const left: string[] = [];
-					if (config.visible.has("cwd")) left.push(formatCwd(ctx.cwd));
-					if (config.visible.has("git")) left.push(gitSegment(gitInfo));
-					let leftStr = thm.fg("dim", ` ${left.join("  ")}`);
-					let rightStr = config.visible.has("version") ? thm.fg("dim", `${VERSION_LABEL} `) : "";
-					const leftW = visibleWidth(leftStr);
-					const rightW = visibleWidth(rightStr);
-					const gapW = Math.max(0, width - leftW - rightW);
-					if (gapW < 1) {
-						// Not enough room — shrink left content to fit.
-						const maxLeftW = rightStr ? Math.max(0, width - rightW - 1) : width;
-						leftStr = truncateToWidth(leftStr, maxLeftW);
-					}
-					return ["", `${leftStr}${" ".repeat(Math.max(0, width - visibleWidth(leftStr) - visibleWidth(rightStr)))}${rightStr}`];
-				},
-			};
-		};
-
-		// ── Install (compose, don't clobber) ──────────────────────────
-		// Other extensions (e.g. raw-paste) also call setEditorComponent/setFooter
-		// in their session_start. Rather than fight over who runs last, we WRAP
-		// whatever editor is currently installed and decorate its rendered lines.
-		// Deferred to a timer so this runs after every other extension's
-		// session_start has installed its own editor.
-		const installUI = () => {
+	function installUI(ctx: any): void {
 		// Guard against a stale ctx. In print/JSON/RPC (non-interactive) mode the
 		// session/ctx may settle or be replaced before this deferred timer fires.
 		// Reading ctx.hasUI on a stale ctx throws assertActive() and crashes the
@@ -437,19 +443,24 @@ export default function (pi: ExtensionAPI) {
 
 		// Defensive: any ctx access below must not be able to crash the process.
 		try {
-			ctx.ui.setFooter((_tui: any, _theme: any, footerData: any) => makeFooter(footerData));
+			ctx.ui.setFooter((_tui: any, _theme: any, footerData: any) => makeFooter(ctx, footerData));
 
 			const prev = ctx.ui.getEditorComponent() as
 				| ((tui: any, theme: any, keybindings: any) => EditorComponent)
 				| undefined;
 
-			// Don't re-wrap our own wrapper (e.g. across /reload when nobody else
-			// reset the editor) — that would stack decorations.
-			if (prev && (prev as any).__piFrame) return;
+			// Unwrap our own previous wrapper so decorations never stack, but
+			// always reinstall: the newest install owns the wrapper, so its
+			// render closure always reads the live pi/ctx. (Bailing out here
+			// used to keep an older wrapper rendering with frozen state.)
+			let baseFactory: typeof prev = prev;
+			if (prev && (prev as any).__piFrame) {
+				baseFactory = (prev as any).__piFrameBase as typeof prev;
+			}
 
 			const factory = (tui: any, theme: any, keybindings: any): EditorComponent => {
-				const base: any = prev
-					? prev(tui, theme, keybindings)
+				const base: any = baseFactory
+					? baseFactory(tui, theme, keybindings)
 					: new CustomEditor(tui, theme, keybindings, { paddingX: 0 });
 				activeTui = tui;
 
@@ -471,11 +482,11 @@ export default function (pi: ExtensionAPI) {
 					const thm = ctx.ui.theme;
 					const mode = getMode();
 					const promptChar = spinnerInterval ? BRAILLE[spinnerIdx] : ">";
-					const tl = topLeft();
-					const tr = topRight();
+					const tl = topLeft(ctx);
+					const tr = topRight(ctx);
 					const sep = config.flavor === "box" ? thm.fg(mode.color, " ─ ") : " · ";
-					const bl = bottomLeft(sep);
-					const br = bottomRight(sep);
+					const bl = bottomLeft(ctx, sep);
+					const br = bottomRight(ctx, sep);
 
 					return ["", ...(config.flavor === "bar"
 						? renderBar(lines, width, thm, mode.color, promptChar, tl, tr, bl, br)
@@ -484,6 +495,7 @@ export default function (pi: ExtensionAPI) {
 				return base;
 			};
 			(factory as any).__piFrame = true;
+			(factory as any).__piFrameBase = baseFactory;
 
 			ctx.ui.setEditorComponent(factory);
 			activeTui?.requestRender();
@@ -491,9 +503,24 @@ export default function (pi: ExtensionAPI) {
 			// Stale ctx or any UI failure in non-interactive mode: skip decoration
 			// rather than crashing the process.
 		}
-		};
+	}
 
-		installTimer = setTimeout(installUI, 0);
+	// Reload/switch paths fire session_tree without session_start: rebind the
+	// module-level session state and re-install the UI against the new ctx.
+	pi.on("session_tree", (_event, ctx) => {
+		reconstructState(ctx);
+		currentCtx = ctx;
+		sessionValid = true;
+		refreshSessionState(ctx);
+		scheduleInstall(ctx);
+	});
+
+	pi.on("session_start", (_event, ctx) => {
+		reconstructState(ctx);
+		currentCtx = ctx;
+		sessionValid = true;
+		refreshSessionState(ctx);
+		scheduleInstall(ctx);
 	});
 
 	pi.registerFlag("frame-mode", {
