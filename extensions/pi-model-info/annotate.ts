@@ -8,7 +8,7 @@
  * from the catalog's cost field.
  */
 
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Catalog, CatalogEntry } from "./catalog.ts";
 import type { BenchmarkResult } from "./benchmarks.ts";
@@ -19,9 +19,18 @@ import { normalizeModelKey } from "./discovery.ts";
 // Public API
 // ---------------------------------------------------------------------------
 
+/** Our installed refreshModels wrappers, mapped to the original function each wraps. */
+const wrappedRefreshFns = new WeakMap<Function, Function>();
+
 /**
  * Build the enriched model roster for a provider and register it.
  * Preserves user's models.json custom entries by starting from getAll().
+ *
+ * Providers registered by extensions (e.g. requesty) carry their own
+ * refreshModels in the same merged provider config pi composes from. On every
+ * refresh pass pi replaces the registered models with whatever refreshModels
+ * returns — which would strip the annotations added here. When such a provider
+ * exists, its refreshModels is wrapped so republished catalogs stay annotated.
  */
 export function annotateAndRegister(
 	ctx: ExtensionContext,
@@ -33,7 +42,36 @@ export function annotateAndRegister(
 	const models = getProviderModels(ctx, providerId);
 	if (models.length === 0) return;
 
-	const enriched = models.map((model) => {
+	const registration: {
+		models: Model<Api>[];
+		refreshModels?: (context: RefreshModelsContext) => Promise<Model<Api>[]>;
+	} = { models: annotateModels(models, providerId, catalog, benchmarks) };
+
+	const originalRefresh = getOriginalRefreshModels(ctx, providerId);
+	if (originalRefresh) {
+		const wrapper = async (context: RefreshModelsContext): Promise<Model<Api>[]> => {
+			const refreshed = await originalRefresh(context);
+			return annotateModels(refreshed as Model<Api>[], providerId, catalog, benchmarks);
+		};
+		wrappedRefreshFns.set(wrapper, originalRefresh);
+		registration.refreshModels = wrapper;
+	}
+
+	try {
+		pi.registerProvider(providerId, registration as any);
+	} catch {
+		// Fail-closed: skip re-registration, provider stays as pi shipped it
+	}
+}
+
+/** Return the model list with names annotated for one provider. */
+function annotateModels(
+	models: Model<Api>[],
+	providerId: string,
+	catalog: Catalog,
+	benchmarks: Map<string, BenchmarkResult>,
+): Model<Api>[] {
+	return models.map((model) => {
 		const modelKey = normalizeModelKey(model.id);
 		const entry = catalog.entries[modelKey];
 		const benchmark = benchmarks.get(modelKey) ?? findBenchmarkByFallback(model, benchmarks);
@@ -43,14 +81,23 @@ export function annotateAndRegister(
 			name: buildAnnotatedName(model, entry, benchmark, providerId),
 		};
 	});
+}
 
+/**
+ * The refreshModels currently registered for a provider, if any. Unwraps our
+ * own wrappers so re-registration never nests wrapper on wrapper.
+ */
+function getOriginalRefreshModels(ctx: ExtensionContext, providerId: string): Function | undefined {
+	let fn: Function | undefined;
 	try {
-		pi.registerProvider(providerId, {
-			models: enriched as any,
-		});
+		fn = ctx.modelRegistry?.getRegisteredProviderConfig?.(providerId)?.refreshModels;
 	} catch {
-		// Fail-closed: skip re-registration, provider stays as pi shipped it
+		return undefined;
 	}
+	while (fn && wrappedRefreshFns.has(fn)) {
+		fn = wrappedRefreshFns.get(fn);
+	}
+	return fn;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +158,7 @@ function buildAnnotatedName(
 	if (cost.input === 0 && cost.output === 0) {
 		meta.push("$0/$0");
 	} else {
-		meta.push("$" + cost.input + "/$" + cost.output);
+		meta.push(`$${formatPrice(cost.input)}/$${formatPrice(cost.output)}`);
 	}
 
 	// Context window
@@ -227,6 +274,13 @@ function findBenchmarkByFallback(
 	}
 
 	return undefined;
+}
+
+/** Cost values are per-million USD floats; round away float artifacts for display. */
+function formatPrice(value: number): string {
+	if (!Number.isFinite(value) || value <= 0) return "0";
+	const decimals = value >= 1 ? 2 : value >= 0.01 ? 3 : 4;
+	return value.toFixed(decimals).replace(/0+$/, "").replace(/\.$/, "");
 }
 
 function formatContextWindow(tokens: number): string {
